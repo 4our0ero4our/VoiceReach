@@ -10,11 +10,12 @@ app.use(express.json());
 const PORT = 3000;
 
 // The URL of your AI developer's backend
-// For now we assume it's running locally on port 8000
-const AI_BACKEND_URL = 'http://localhost:8000/chat';
+// The URL of your AI developer's backend (Hugging Face Space)
+const AI_BACKEND_URL = 'https://darish555-voicereach-ai.hf.space/chat';
 
 // Vapi expects an OpenAI compatible endpoint
-app.post('/v1/chat/completions', async (req, res) => {
+// Based on the Vapi dashboard, it appends /chat/completions to the base URL
+app.post(['/v1/chat/completions', '/chat/completions'], async (req, res) => {
     try {
         const { messages, call } = req.body;
 
@@ -43,30 +44,46 @@ app.post('/v1/chat/completions', async (req, res) => {
         console.log(`[Proxy] Received response from AI Backend: "${aiData.message}"`);
 
         // 4. Wrap the response in the OpenAI format that Vapi expects
-        const openAiResponse = {
-            id: 'chatcmpl-' + Date.now(),
-            object: 'chat.completion',
-            created: Math.floor(Date.now() / 1000),
-            model: 'voicereach-custom',
-            choices: [
-                {
-                    index: 0,
-                    message: {
-                        role: 'assistant',
-                        content: aiData.message
-                    },
-                    finish_reason: 'stop'
-                }
-            ],
-            usage: {
-                prompt_tokens: 0,
-                completion_tokens: 0,
-                total_tokens: 0
-            }
-        };
+        if (req.body.stream) {
+            // Vapi requested a stream (Server-Sent Events)
+            res.setHeader('Content-Type', 'text/event-stream');
+            res.setHeader('Cache-Control', 'no-cache');
+            res.setHeader('Connection', 'keep-alive');
 
-        // Send it back to Vapi
-        res.json(openAiResponse);
+            const baseChunk = {
+                id: 'chatcmpl-' + Date.now(),
+                object: 'chat.completion.chunk',
+                created: Math.floor(Date.now() / 1000),
+                model: 'voicereach-custom'
+            };
+
+            // Send role
+            res.write(`data: ${JSON.stringify({ ...baseChunk, choices: [{ index: 0, delta: { role: 'assistant' }, finish_reason: null }] })}\n\n`);
+            
+            // Send content
+            res.write(`data: ${JSON.stringify({ ...baseChunk, choices: [{ index: 0, delta: { content: aiData.message }, finish_reason: null }] })}\n\n`);
+            
+            // Send finish
+            res.write(`data: ${JSON.stringify({ ...baseChunk, choices: [{ index: 0, delta: {}, finish_reason: 'stop' }] })}\n\n`);
+            
+            res.write(`data: [DONE]\n\n`);
+            res.end();
+        } else {
+            // Non-streaming JSON response
+            const openAiResponse = {
+                id: 'chatcmpl-' + Date.now(),
+                object: 'chat.completion',
+                created: Math.floor(Date.now() / 1000),
+                model: 'voicereach-custom',
+                choices: [{
+                    index: 0,
+                    message: { role: 'assistant', content: aiData.message },
+                    finish_reason: 'stop'
+                }],
+                usage: { prompt_tokens: 0, completion_tokens: 0, total_tokens: 0 }
+            };
+            res.json(openAiResponse);
+        }
 
     } catch (error) {
         console.error("[Proxy] Error calling AI Backend:", error.message);
